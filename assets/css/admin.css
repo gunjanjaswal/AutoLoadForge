@@ -52,3 +52,9 @@
 .autoloadforge .alf-health-bad {
 	color: #c1272d;
 }
+
+.autoloadforge .alf-badge-inactive {
+	color: #b26a00;
+	font-size: 12px;
+	white-space: nowrap;
+}

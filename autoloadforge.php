@@ -3,8 +3,9 @@
  * Plugin Name:       AutoLoad Forge
  * Plugin URI:        https://github.com/gunjanjaswal/AutoLoadForge
  * Description:       See which options are bloating your autoloaded data, trace each one to a likely plugin, and switch autoload off (reversibly) from a single Tools screen.
- * Version:           1.1.1
+ * Version:           1.2.0
  * Requires at least: 6.4
+ * Tested up to:      7.2
  * Requires PHP:      7.4
  * Author:            Gunjan Jaswal
  * Author URI:        https://gunjanjaswal.me
@@ -19,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'AUTOLOADFORGE_VERSION', '1.1.1' );
+define( 'AUTOLOADFORGE_VERSION', '1.2.0' );
 
 /**
  * Store or retrieve the admin page hook suffix.
@@ -121,7 +122,10 @@ add_action( 'admin_post_autoloadforge_toggle', 'autoloadforge_handle_toggle' );
 /**
  * Build a map of plugin option prefixes to readable plugin names.
  *
- * @return array<string,string>
+ * Covers every installed plugin. Inactive ones are flagged so their
+ * leftover options can be told apart.
+ *
+ * @return array<string,array{name:string,inactive:bool}>
  */
 function autoloadforge_plugin_map() {
 	if ( ! function_exists( 'get_plugins' ) ) {
@@ -130,19 +134,27 @@ function autoloadforge_plugin_map() {
 
 	$all    = get_plugins();
 	$active = (array) get_option( 'active_plugins', array() );
-	$map    = array();
+	if ( is_multisite() ) {
+		$active = array_merge( $active, array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) );
+	}
+	$map = array();
 
-	foreach ( $active as $file ) {
+	foreach ( array_keys( $all ) as $file ) {
 		$slug = dirname( $file );
 		if ( '.' === $slug || '' === $slug ) {
 			$slug = basename( $file, '.php' );
 		}
 
-		$name = isset( $all[ $file ]['Name'] ) ? $all[ $file ]['Name'] : $slug;
+		$name     = isset( $all[ $file ]['Name'] ) ? $all[ $file ]['Name'] : $slug;
+		$inactive = ! in_array( $file, $active, true );
 
 		foreach ( array( $slug, str_replace( '-', '_', $slug ) ) as $key ) {
-			if ( strlen( $key ) > 2 ) {
-				$map[ $key ] = $name;
+			// An active plugin keeps a shared prefix over an inactive one.
+			if ( strlen( $key ) > 2 && ( ! isset( $map[ $key ] ) || $map[ $key ]['inactive'] ) ) {
+				$map[ $key ] = array(
+					'name'     => $name,
+					'inactive' => $inactive,
+				);
 			}
 		}
 	}
@@ -153,30 +165,38 @@ function autoloadforge_plugin_map() {
 /**
  * Best-effort guess of where an option came from.
  *
- * @param string               $name Option name.
- * @param array<string,string> $map  Prefix to plugin-name map.
- * @return string
+ * @param string                                          $name Option name.
+ * @param array<string,array{name:string,inactive:bool}> $map  Prefix to plugin map.
+ * @return array{label:string,inactive:bool}
  */
 function autoloadforge_guess_source( $name, $map ) {
 	$best_key = '';
-	foreach ( $map as $key => $label ) {
+	foreach ( $map as $key => $plugin ) {
 		if ( 0 === strpos( $name, $key ) && strlen( $key ) > strlen( $best_key ) ) {
 			$best_key = $key;
 		}
 	}
 
 	if ( '' !== $best_key ) {
-		return $map[ $best_key ];
+		return array(
+			'label'    => $map[ $best_key ]['name'],
+			'inactive' => $map[ $best_key ]['inactive'],
+		);
 	}
 
+	$label         = __( 'Unknown / theme', 'autoloadforge' );
 	$core_prefixes = array( '_transient_', '_site_transient_', 'theme_mods_', 'widget_', 'wp_', '_wp_', 'rewrite_rules', 'cron', 'siteurl', 'home', 'blogname', 'blogdescription', 'template', 'stylesheet', 'active_plugins', 'recently_edited', 'can_compress_scripts', 'db_version', 'nonce_key' );
 	foreach ( $core_prefixes as $prefix ) {
 		if ( 0 === strpos( $name, $prefix ) ) {
-			return __( 'WordPress core', 'autoloadforge' );
+			$label = __( 'WordPress core', 'autoloadforge' );
+			break;
 		}
 	}
 
-	return __( 'Unknown / theme', 'autoloadforge' );
+	return array(
+		'label'    => $label,
+		'inactive' => false,
+	);
 }
 
 /**
@@ -225,12 +245,20 @@ function autoloadforge_render_page() {
 	$alloptions = wp_load_alloptions();
 	$map        = autoloadforge_plugin_map();
 
-	$sizes = array();
-	$total = 0;
+	$sizes          = array();
+	$sources        = array();
+	$total          = 0;
+	$inactive_count = 0;
+	$inactive_size  = 0;
 	foreach ( $alloptions as $name => $value ) {
-		$size          = autoloadforge_value_size( $value );
-		$sizes[ $name ] = $size;
-		$total         += $size;
+		$size             = autoloadforge_value_size( $value );
+		$sizes[ $name ]   = $size;
+		$sources[ $name ] = autoloadforge_guess_source( (string) $name, $map );
+		$total           += $size;
+		if ( $sources[ $name ]['inactive'] ) {
+			++$inactive_count;
+			$inactive_size += $size;
+		}
 	}
 	arsort( $sizes );
 
@@ -298,10 +326,25 @@ function autoloadforge_render_page() {
 				<span class="alf-card-num <?php echo esc_attr( $health_class ); ?>"><?php echo esc_html( $health_label ); ?></span>
 				<span class="alf-card-label"><?php esc_html_e( 'Under ~800KB is the goal', 'autoloadforge' ); ?></span>
 			</div>
+			<div class="alf-card">
+				<span class="alf-card-num"><?php echo esc_html( size_format( $inactive_size, 1 ) ); ?></span>
+				<span class="alf-card-label">
+					<?php
+					printf(
+						/* translators: %s: number of autoloaded options matched to inactive plugins. */
+						esc_html( _n( 'In %s option from inactive plugins', 'In %s options from inactive plugins', $inactive_count, 'autoloadforge' ) ),
+						esc_html( number_format_i18n( $inactive_count ) )
+					);
+					?>
+				</span>
+			</div>
 		</div>
 
 		<p class="description">
 			<?php esc_html_e( 'Autoloaded options load on every single page request. Switching off the ones you do not need on every page trims that weight. It is reversible, so nothing here is permanent.', 'autoloadforge' ); ?>
+		</p>
+		<p class="description">
+			<?php esc_html_e( 'Options marked "(inactive)" look like leftovers from a plugin that is installed but not active. The match is a best guess based on the option name, so check before you switch anything off.', 'autoloadforge' ); ?>
 		</p>
 
 		<?php if ( ! empty( $last_audit['time'] ) ) : ?>
@@ -340,7 +383,12 @@ function autoloadforge_render_page() {
 				<tr>
 					<td><code><?php echo esc_html( $name ); ?></code></td>
 					<td><?php echo esc_html( size_format( $size, 1 ) ); ?></td>
-					<td><?php echo esc_html( autoloadforge_guess_source( $name, $map ) ); ?></td>
+					<td>
+						<?php echo esc_html( $sources[ $name ]['label'] ); ?>
+						<?php if ( $sources[ $name ]['inactive'] ) : ?>
+							<span class="alf-badge-inactive"><?php esc_html_e( '(inactive)', 'autoloadforge' ); ?></span>
+						<?php endif; ?>
+					</td>
 					<td>
 						<form method="post" action="<?php echo esc_url( $post_url ); ?>" class="alf-inline-form">
 							<?php wp_nonce_field( 'autoloadforge_toggle' ); ?>
