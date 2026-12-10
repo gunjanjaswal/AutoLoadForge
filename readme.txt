@@ -4,7 +4,7 @@ Tags: performance, autoload, options, database, optimization
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.2.0
+Stable tag: 1.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,9 @@ Keeping autoloaded data under roughly 800KB to 1MB is a sensible target. The sta
 1. The AutoLoad Forge screen: totals, the largest autoloaded options, and the switch to stop autoloading.
 
 == Changelog ==
+
+= 1.2.1 =
+* Moved the "Tested up to" value out of the main plugin file. It now lives only in readme.txt, as WordPress.org requires. No feature changes.
 
 = 1.2.0 =
 * New: options that look like leftovers from an installed but inactive plugin now get an "(inactive)" badge next to their likely source.
